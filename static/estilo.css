@@ -320,3 +320,14 @@ h3.pregunta small { font-family: inherit; font-weight: 400; color: #5b4a3e; }
 }
 
 @media (prefers-reduced-motion: reduce) { .tarjeta, .revelado, .relleno, .sorpresa, .sorpresa .ilustra svg, .troll .estado { animation: none; } .relleno { width: 99%; } .sorpresa { opacity: 1; } }
+
+/* Fotos de referencia */
+.deseo { margin-top: 10px; }
+.deseo:first-child { margin-top: 0; }
+.foto-fila { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; font-size: .85rem; }
+.btn-foto, .quitar-foto { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 2px solid #2b1d16;
+    border-radius: 999px; background: #fbf3df; cursor: pointer; font-weight: 700; }
+.quitar-foto input { margin: 0; }
+.nombre-foto { color: #2d6a4f; font-weight: 700; }
+.mini-foto { display: block; width: 72px; height: 72px; object-fit: cover; border: 2px solid #2b1d16; border-radius: 8px; }
+ul.deseos li .mini-foto { width: 110px; height: 110px; margin-top: 8px; }

@@ -216,6 +216,9 @@
             <label>Fecha del intercambio
                 <input type="date" name="fecha" value="{{ g.fecha_iso }}">
             </label>
+            <label>Hora
+                <input type="time" name="hora" value="{{ g.hora_iso }}">
+            </label>
             <label>Mínimo $
                 <input type="number" name="pmin" value="{{ g.pmin }}" min="0" max="100000" step="10" required>
             </label>
@@ -224,7 +227,7 @@
             </label>
             <button type="submit" class="azul">Guardar</button>
         </form>
-        {% if g.fecha %}<p class="nota">{{ g.fecha.texto }} · {{ g.fecha.mensaje }}</p>{% endif %}
+        {% if g.fecha %}<p class="nota">{{ g.fecha.texto }} · <span class="cuenta" data-objetivo="{{ g.fecha.objetivo_ms }}">{{ g.fecha.mensaje }}</span></p>{% endif %}
 
         {% if g.participantes %}
         <table>
@@ -272,6 +275,20 @@
                     <span class="nota">Se necesitan al menos {{ minimo }} personas.</span>
                 {% endif %}
             {% else %}
+                {% if not g.intercambio %}
+                <form method="POST" action="{{ url_for('admin_intercambio_empezar', codigo=g.codigo) }}"
+                      data-confirmar="Usa esto el día del intercambio, con todos reunidos. ¿Empezar?">
+                    <button type="submit" class="verde">Empezar intercambio</button>
+                </form>
+                {% else %}
+                <a class="boton verde" href="{{ url_for('admin_intercambio', codigo=g.codigo) }}">
+                    {% if g.intercambio.terminado %}Ver final{% else %}Continuar intercambio ({{ g.intercambio.paso }}/{{ g.intercambio.total }}){% endif %}
+                </a>
+                <form method="POST" action="{{ url_for('admin_intercambio_reiniciar', codigo=g.codigo) }}"
+                      data-confirmar="Se borra el avance y empiezas desde cero. ¿Reiniciar?">
+                    <button type="submit" class="gris">Reiniciar intercambio</button>
+                </form>
+                {% endif %}
                 <form method="POST" action="{{ url_for('admin_reabrir', codigo=g.codigo) }}"
                       data-confirmar="Esto borra el sorteo actual y vuelve a abrir el registro. ¿Continuar?">
                     <button type="submit" class="gris">Deshacer sorteo y reabrir</button>

@@ -15,17 +15,36 @@
 
     <a class="btn azul" style="margin:0 0 16px;" href="{{ url_for('ideas_regalo') }}">{{ icono('foco', 26) }} ¿No sabes qué pedir? Te ayudo</a>
 
-    <p>Escribe al menos 3 cosas que te gustaría recibir (puedes poner más):</p>
+    {% for msg in get_flashed_messages() %}<div class="aviso-presupuesto" style="border-color:#c8372d;">{{ msg }}</div>{% endfor %}
+    <p>Escribe al menos 3 cosas que te gustaría recibir (puedes poner más). Si quieres, súbele una foto de referencia a cada una:</p>
 
-    <form method="POST">
+    <form method="POST" enctype="multipart/form-data">
         <div id="deseos">
             {% for item in lista %}
+            <div class="deseo">
                 <input type="text" name="item{{ loop.index }}" value="{{ item }}"
                        placeholder="Regalo {{ loop.index }}{% if loop.index > 3 %} (opcional){% endif %}"
-                       maxlength="120" {% if loop.index <= 3 %}required{% endif %}
-                       {% if not loop.first %}style="margin-top:10px;"{% endif %}>
+                       maxlength="120" {% if loop.index <= 3 %}required{% endif %}>
+                <div class="foto-fila">
+                    {% if loop.index in con_foto %}
+                        <img class="mini-foto" alt="Tu foto" src="{{ url_for('ver_foto', clave_dueno=clave, n=loop.index) }}">
+                        <label class="quitar-foto"><input type="checkbox" name="quitar{{ loop.index }}"> Quitar</label>
+                    {% endif %}
+                    <label class="btn-foto">{{ icono('camara', 22) }} Foto<input type="file" name="foto{{ loop.index }}" accept="image/*" hidden></label>
+                    <span class="nombre-foto"></span>
+                </div>
+            </div>
             {% endfor %}
         </div>
+        <template id="fila-vacia">
+            <div class="deseo">
+                <input type="text" name="itemN" placeholder="Regalo N (opcional)" maxlength="120">
+                <div class="foto-fila">
+                    <label class="btn-foto">{{ icono('camara', 22) }} Foto<input type="file" name="fotoN" accept="image/*" hidden></label>
+                    <span class="nombre-foto"></span>
+                </div>
+            </div>
+        </template>
         <button type="button" class="btn gris" id="mas" style="margin-top:12px;">+ Agregar otro deseo</button>
 
         <label class="campo" for="nota">Talla, color o link (opcional)</label>
@@ -44,17 +63,50 @@
     (function () {
         var cont = document.getElementById('deseos');
         var boton = document.getElementById('mas');
+        var plantilla = document.getElementById('fila-vacia');
         var max = {{ max_deseos }};
         function revisar() { boton.style.display = cont.children.length >= max ? 'none' : ''; }
         boton.addEventListener('click', function () {
             var n = cont.children.length + 1;
-            var campo = document.createElement('input');
-            campo.type = 'text'; campo.name = 'item' + n; campo.maxLength = 120;
-            campo.placeholder = 'Regalo ' + n + ' (opcional)';
-            campo.style.marginTop = '10px';
-            cont.appendChild(campo); campo.focus(); revisar();
+            var fila = plantilla.content.firstElementChild.cloneNode(true);
+            fila.querySelector('input[type=text]').name = 'item' + n;
+            fila.querySelector('input[type=text]').placeholder = 'Regalo ' + n + ' (opcional)';
+            fila.querySelector('input[type=file]').name = 'foto' + n;
+            cont.appendChild(fila);
+            fila.querySelector('input[type=text]').focus();
+            revisar();
         });
         revisar();
+
+        // Comprimir la foto en el teléfono antes de subirla (si no, pesan varios MB)
+        cont.addEventListener('change', function (ev) {
+            var inp = ev.target;
+            if (inp.type !== 'file' || !inp.files.length) return;
+            var etiqueta = inp.closest('.foto-fila').querySelector('.nombre-foto');
+            var archivo = inp.files[0];
+            if (!/^image\//.test(archivo.type)) { inp.value = ''; etiqueta.textContent = 'Eso no es una imagen'; return; }
+            etiqueta.textContent = 'Preparando…';
+            var url = URL.createObjectURL(archivo);
+            var img = new Image();
+            img.onload = function () {
+                var lado = 900, esc = Math.min(1, lado / Math.max(img.width, img.height));
+                var cv = document.createElement('canvas');
+                cv.width = Math.round(img.width * esc); cv.height = Math.round(img.height * esc);
+                var cx = cv.getContext('2d');
+                cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
+                cx.drawImage(img, 0, 0, cv.width, cv.height);
+                URL.revokeObjectURL(url);
+                cv.toBlob(function (blob) {
+                    if (!blob) { inp.value = ''; etiqueta.textContent = 'No se pudo leer'; return; }
+                    var dt = new DataTransfer();
+                    dt.items.add(new File([blob], 'foto.jpg', { type: 'image/jpeg' }));
+                    inp.files = dt.files;
+                    etiqueta.textContent = 'Lista (' + Math.round(blob.size / 1024) + ' KB)';
+                }, 'image/jpeg', 0.72);
+            };
+            img.onerror = function () { inp.value = ''; etiqueta.textContent = 'No se pudo leer'; };
+            img.src = url;
+        });
     })();
 </script>
 {% endblock %}

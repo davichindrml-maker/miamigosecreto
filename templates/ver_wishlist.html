@@ -9,8 +9,15 @@
 
     {% if lista %}
         <ul class="deseos">
-            {% for item in lista %}
-                <li>{{ item }}</li>
+            {% for pos, item in lista %}
+                <li>{{ item }}
+                    {% if pos in con_foto %}
+                        <a href="{{ url_for('ver_foto', clave_dueno=clave_amigo, n=pos) }}" target="_blank" rel="noopener">
+                            <img class="mini-foto" loading="lazy" alt="Foto de referencia de {{ item }}"
+                                 src="{{ url_for('ver_foto', clave_dueno=clave_amigo, n=pos) }}">
+                        </a>
+                    {% endif %}
+                </li>
             {% endfor %}
         </ul>
     {% else %}

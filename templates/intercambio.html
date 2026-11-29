@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block titulo %}Intercambio{% endblock %}
+{% block atributos_body %}{% if terminado %}data-confeti{% endif %}{% endblock %}
+{% block contenido %}
+<div class="tarjeta">
+{% if terminado %}
+    <div class="ilustra">{{ icono('arbol', 90) }}</div>
+    <h2>¡Se acabó el intercambio!</h2>
+    <p>Los {{ total }} regalos ya se entregaron. Feliz Navidad.</p>
+    <button type="button" class="btn gris" onclick="lanzarConfeti()">Más confeti</button>
+    <a class="btn gris" href="{{ url_for('admin') }}">Volver al panel</a>
+{% else %}
+    <p class="nota" style="margin:0;">{{ grupo_nombre }} · Regalo {{ numero }} de {{ total }}</p>
+    <div class="ilustra">{{ icono('regalo', 84) }}</div>
+    <p style="margin:0;">Le toca dar su regalo a:</p>
+    <div class="revelado">{{ da }}</div>
+
+    <button type="button" class="btn verde" id="descubrir">{{ icono('regalo', 26) }} Descubrir a quién se lo da</button>
+
+    <div id="resultado" hidden>
+        <p style="margin:12px 0 0;">Se lo da a:</p>
+        <div class="revelado">{{ recibe }}</div>
+        <p class="nota">{% if ultimo %}Es el último regalo.{% else %}Pásale el teléfono a {{ recibe }}: sigue su turno.{% endif %}</p>
+        <form method="POST" action="{{ url_for('admin_intercambio_siguiente', codigo=codigo) }}">
+            <input type="hidden" name="paso" value="{{ paso }}">
+            <button type="submit" class="btn azul">{% if ultimo %}Terminar{% else %}Siguiente{% endif %}</button>
+        </form>
+    </div>
+    <noscript>
+        <div class="revelado">{{ recibe }}</div>
+        <form method="POST" action="{{ url_for('admin_intercambio_siguiente', codigo=codigo) }}">
+            <input type="hidden" name="paso" value="{{ paso }}">
+            <button type="submit" class="btn azul">Siguiente</button>
+        </form>
+    </noscript>
+    <a class="btn gris" href="{{ url_for('admin') }}">Salir al panel</a>
+{% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+{% if not terminado %}
+<script>
+    document.getElementById('descubrir').addEventListener('click', function () {
+        this.hidden = true;
+        document.getElementById('resultado').hidden = false;
+        if (window.lanzarConfeti) window.lanzarConfeti();
+    });
+</script>
+{% endif %}
+{% endblock %}

@@ -1,6 +1,8 @@
-from flask import Flask, render_template, request, redirect, url_for, session, flash
+from flask import (Flask, render_template, request, redirect, url_for, session,
+                   flash, abort, Response)
 from werkzeug.middleware.proxy_fix import ProxyFix
 from functools import wraps
+import base64
 import hashlib
 import hmac
 import os
@@ -9,7 +11,7 @@ import re
 import secrets
 import time
 import unicodedata
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, time as time_
 
 # ====== FIREBASE ======
 import firebase_admin
@@ -22,6 +24,7 @@ app = Flask(__name__)
 # El repo es público: en Render define SECRET_KEY como variable de entorno.
 app.secret_key = os.environ.get("SECRET_KEY", "intercambio_ultra_secreto_2025")
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024  # 8 MB por envío
 app.jinja_env.globals["icono"] = icono
 # Render pone la app detrás de un proxy; así los enlaces salen con https.
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
@@ -149,6 +152,15 @@ def _hoy() -> date:
         return datetime.now(timezone(timedelta(hours=-6))).date()
 
 
+def _ahora() -> datetime:
+    """Hora actual (con zona) en Ciudad del Carmen / CDMX."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("America/Mexico_City"))
+    except Exception:  # sin base de zonas horarias: UTC-6 fijo
+        return datetime.now(timezone(timedelta(hours=-6)))
+
+
 def _entero(valor, defecto):
     try:
         return int(valor)
@@ -167,33 +179,68 @@ MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
          "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 
 
+FECHA_DEFECTO = "2026-12-20"
+HORA_DEFECTO = "20:00"
+
+
+def _hora_texto(h: int, m: int) -> str:
+    sufijo = "am" if h < 12 else "pm"
+    h12 = h % 12 or 12
+    return f"{h12}:{m:02d} {sufijo}"
+
+
 def info_fecha(grupo):
-    """Devuelve None o {texto, dias, mensaje} para la cuenta regresiva."""
+    """Devuelve None o {texto, mensaje, objetivo_ms, pasado} para la cuenta regresiva.
+
+    Si el grupo nunca configuró fecha se usa la de por defecto; una fecha
+    guardada como vacía significa "sin cuenta regresiva".
+    """
+    grupo = grupo or {}
+    crudo = grupo.get("fecha", FECHA_DEFECTO)
     try:
-        f = date.fromisoformat((grupo or {}).get("fecha") or "")
-    except ValueError:
+        f = date.fromisoformat(crudo or "")
+        hh, mm = (int(x) for x in (grupo.get("hora") or HORA_DEFECTO).split(":"))
+        objetivo = datetime(f.year, f.month, f.day, hh, mm,
+                            tzinfo=_ahora().tzinfo)
+    except (ValueError, TypeError):
         return None
-    dias = (f - _hoy()).days
-    texto = f"{f.day} de {MESES[f.month - 1]}"
-    if dias > 1:
-        mensaje = f"Faltan {dias} días"
-    elif dias == 1:
-        mensaje = "¡Es mañana!"
-    elif dias == 0:
-        mensaje = "¡Es hoy!"
+    falta = int((objetivo - _ahora()).total_seconds())
+    texto = f"{f.day} de {MESES[f.month - 1]}, {_hora_texto(hh, mm)}"
+    if falta <= 0:
+        pasado = (-falta) > 6 * 3600
+        mensaje = "El intercambio ya pasó" if pasado else "¡Ya es hora!"
     else:
-        mensaje = "El intercambio ya pasó"
-    return {"texto": texto, "dias": dias, "mensaje": mensaje}
+        pasado = False
+        dias, resto = divmod(falta, 86400)
+        horas, resto = divmod(resto, 3600)
+        minutos = resto // 60
+        if dias:
+            mensaje = f"Faltan {dias} día{'s' if dias != 1 else ''} y {horas} h"
+        else:
+            mensaje = f"Faltan {horas} h {minutos} min"
+    return {
+        "texto": texto,
+        "mensaje": mensaje,
+        "objetivo_ms": int(objetivo.timestamp() * 1000),
+        "pasado": pasado,
+    }
 
 
-def guardar_config(codigo: str, fecha: str, minimo, maximo):
-    """Guarda fecha y presupuesto del grupo; lanza ErrorGrupo si algo no cuadra."""
+def guardar_config(codigo: str, fecha: str, hora: str, minimo, maximo):
+    """Guarda fecha, hora y presupuesto del grupo; lanza ErrorGrupo si algo no cuadra."""
     fecha = (fecha or "").strip()
+    hora = (hora or "").strip() or HORA_DEFECTO
     if fecha:
         try:
             date.fromisoformat(fecha)
         except ValueError:
             raise ErrorGrupo("La fecha no es válida.")
+        try:
+            hh, mm = (int(x) for x in hora.split(":"))
+            time_(hh, mm)
+        except (ValueError, TypeError):
+            raise ErrorGrupo("La hora no es válida.")
+        hora = f"{hh:02d}:{mm:02d}"
     try:
         minimo, maximo = int(minimo), int(maximo)
     except (TypeError, ValueError):
@@ -207,8 +254,10 @@ def guardar_config(codigo: str, fecha: str, minimo, maximo):
     ref_grupo(codigo, "presupuesto_max").set(maximo)
     if fecha:
         ref_grupo(codigo, "fecha").set(fecha)
+        ref_grupo(codigo, "hora").set(hora)
     else:
-        ref_grupo(codigo, "fecha").delete()
+        ref_grupo(codigo, "fecha").set("")  # vacío = sin cuenta regresiva
+        ref_grupo(codigo, "hora").delete()
 
 
 def crear_grupo(nombre: str) -> str:
@@ -333,6 +382,58 @@ def guardar_wishlist(codigo: str, clave: str, lista):
     ref_grupo(codigo, "wishlists", clave).set(lista)
 
 
+# ======================
+#  FOTOS DE REFERENCIA
+# ======================
+LARGO_MAX_FOTO = 450 * 1024  # bytes por foto (el navegador ya las comprime)
+
+
+def tipo_imagen(datos: bytes):
+    """Mime según los primeros bytes (nunca confiamos en el nombre ni en SVG)."""
+    if datos[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if datos[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if datos[:4] == b"RIFF" and datos[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def ref_fotos(codigo: str, *partes):
+    # Fuera de grupos/{codigo} para no cargar las fotos en cada petición
+    return db.reference("/".join(["fotos", codigo, *partes]))
+
+
+def fotos_de(grupo, clave) -> set:
+    """Posiciones (1-based) que tienen foto; el índice vive en el grupo."""
+    crudo = _subdict(grupo, "foto_idx").get(clave) or ""
+    return {int(x) for x in str(crudo).split(",") if x.strip().isdigit()}
+
+
+def guardar_fotos(codigo: str, clave: str, fotos: dict):
+    """fotos: {posicion: (mime, bytes)} → reemplaza todas las fotos de la persona."""
+    if fotos:
+        ref_fotos(codigo, clave).set({
+            f"f{i}": {"m": m, "d": base64.b64encode(b).decode()}
+            for i, (m, b) in fotos.items()
+        })
+        ref_grupo(codigo, "foto_idx", clave).set(",".join(str(i) for i in sorted(fotos)))
+    else:
+        ref_fotos(codigo, clave).delete()
+        ref_grupo(codigo, "foto_idx", clave).delete()
+
+
+def leer_fotos(codigo: str, clave: str) -> dict:
+    crudo = ref_fotos(codigo, clave).get() or {}
+    salida = {}
+    for llave, v in crudo.items():
+        try:
+            salida[int(llave[1:])] = (v["m"], base64.b64decode(v["d"]))
+        except (KeyError, ValueError, TypeError):
+            continue
+    return salida
+
+
 def obtener_nota(codigo: str, clave: str) -> str:
     data = ref_grupo(codigo, "notas", clave).get()
     return data if isinstance(data, str) else ""
@@ -388,6 +489,7 @@ def reabrir_grupo(codigo: str):
     """Borra el sorteo y vuelve a abrir el registro."""
     ref_grupo(codigo, "asignaciones").delete()
     ref_grupo(codigo, "vistos").delete()
+    ref_grupo(codigo, "intercambio").delete()
     ref_grupo(codigo, "estado").set("abierto")
 
 
@@ -460,9 +562,33 @@ def wishlist(codigo, clave, grupo):
             for i in range(1, MAX_DESEOS + 1)
         ]
         # Los primeros 3 siempre se guardan; los extras solo si traen algo
-        lista = todos[:MIN_DESEOS] + [x for x in todos[MIN_DESEOS:] if x]
+        pos_viejas = [i for i in range(1, MAX_DESEOS + 1)
+                      if i <= MIN_DESEOS or todos[i - 1]]
+        lista = [todos[i - 1] for i in pos_viejas]
         guardar_wishlist(codigo, clave, lista)
         guardar_nota(codigo, clave, request.form.get("nota", ""))
+
+        # Fotos: se conservan las que ya había (reubicadas), se quitan o se cambian
+        previas = fotos_de(grupo, clave)
+        existentes = leer_fotos(codigo, clave) if previas else {}
+        nuevas, omitidas = {}, 0
+        for nueva_pos, vieja in enumerate(pos_viejas, start=1):
+            if request.form.get(f"quitar{vieja}") and f"foto{vieja}" not in request.files:
+                continue
+            archivo = request.files.get(f"foto{vieja}")
+            datos = archivo.read(LARGO_MAX_FOTO + 1) if archivo and archivo.filename else b""
+            if datos:
+                mime = tipo_imagen(datos)
+                if mime and len(datos) <= LARGO_MAX_FOTO:
+                    nuevas[nueva_pos] = (mime, datos)
+                    continue
+                omitidas += 1
+            if vieja in existentes and not request.form.get(f"quitar{vieja}"):
+                nuevas[nueva_pos] = existentes[vieja]
+        if previas or nuevas:
+            guardar_fotos(codigo, clave, nuevas)
+        if omitidas:
+            flash("Una foto no se pudo subir (formato no válido o muy pesada). Lo demás sí se guardó.")
         return redirect(url_for("opciones"))
 
     lista_actual = obtener_wishlist(codigo, clave)
@@ -483,6 +609,8 @@ def wishlist(codigo, clave, grupo):
         nombre=nombre_de(grupo, clave),
         lista=lista_actual,
         max_deseos=MAX_DESEOS,
+        con_foto=fotos_de(grupo, clave),
+        clave=clave,
         nota=obtener_nota(codigo, clave),
         **contexto_grupo(grupo),
     )
@@ -598,6 +726,39 @@ def asignar(codigo, clave, grupo):
 
 
 # ======================
+#  RUTA: SERVIR FOTOS (solo dueño o quien ya vio que le tocó)
+# ======================
+@app.route("/foto/<clave_dueno>/<int:n>")
+@requiere_usuario
+def ver_foto(codigo, clave, grupo, clave_dueno, n):
+    es_dueno = clave_dueno == clave
+    le_toca = (
+        grupo.get("estado") == "sorteado"
+        and _subdict(grupo, "asignaciones").get(clave) == clave_dueno
+        and bool(_subdict(grupo, "vistos").get(clave))
+    )
+    if not (es_dueno or le_toca) or n not in fotos_de(grupo, clave_dueno):
+        abort(404)
+    v = ref_fotos(codigo, clave_dueno, f"f{n}").get()
+    try:
+        datos = base64.b64decode(v["d"])
+        mime = v["m"]
+    except (KeyError, TypeError, ValueError):
+        abort(404)
+    r = Response(datos, mimetype=mime)
+    r.headers["Cache-Control"] = "private, max-age=300"
+    r.headers["X-Content-Type-Options"] = "nosniff"
+    r.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return r
+
+
+@app.errorhandler(413)
+def demasiado_grande(_e):
+    flash("Las fotos pesan demasiado. Intenta con menos o más pequeñas.")
+    return redirect(url_for("wishlist"))
+
+
+# ======================
 #  RUTA: VER WISHLIST DEL AMIGO SECRETO
 # ======================
 @app.route("/ver_wishlist")
@@ -612,7 +773,8 @@ def ver_wishlist(codigo, clave, grupo):
         )
 
     nombre_amigo = nombre_de(grupo, asignado)
-    lista = [x for x in obtener_wishlist(codigo, asignado) if x]
+    todo = obtener_wishlist(codigo, asignado)
+    lista = [x for x in todo if x]
 
     if not lista:
         return mensaje(
@@ -622,7 +784,9 @@ def ver_wishlist(codigo, clave, grupo):
     return render_template(
         "ver_wishlist.html",
         amigo=nombre_amigo,
-        lista=lista,
+        lista=[(i, x) for i, x in enumerate(todo, start=1) if x],
+        con_foto=fotos_de(grupo, asignado),
+        clave_amigo=asignado,
         nota=obtener_nota(codigo, asignado),
         **contexto_grupo(grupo),
     )
@@ -700,6 +864,30 @@ def requiere_admin(vista):
     return envoltura
 
 
+def _orden_intercambio(asignaciones: dict) -> list:
+    """Orden de entrega: arranca en alguien al azar y sigue la cadena del sorteo."""
+    rng = random.SystemRandom()
+    pendientes = set(asignaciones)
+    orden = []
+    while pendientes:
+        actual = rng.choice(sorted(pendientes))
+        while actual in pendientes:
+            pendientes.discard(actual)
+            orden.append(actual)
+            actual = asignaciones.get(actual)
+    return orden
+
+
+def _estado_intercambio(grupo):
+    """None si no ha empezado; si no, {paso, total, terminado}."""
+    inter = _subdict(grupo, "intercambio")
+    orden = inter.get("orden")
+    if not isinstance(orden, list) or not orden:
+        return None
+    paso = _entero(inter.get("paso"), 0)
+    return {"paso": paso, "total": len(orden), "terminado": paso >= len(orden)}
+
+
 def _vista_grupo(codigo, grupo):
     wishlists = _subdict(grupo, "wishlists")
     vistos = _subdict(grupo, "vistos")
@@ -734,8 +922,10 @@ def _vista_grupo(codigo, grupo):
         "creado": grupo.get("creado", 0),
         "pmin": pmin,
         "pmax": pmax,
-        "fecha_iso": grupo.get("fecha") or "",
+        "fecha_iso": grupo.get("fecha", FECHA_DEFECTO) or "",
+        "hora_iso": grupo.get("hora") or HORA_DEFECTO,
         "fecha": fecha,
+        "intercambio": _estado_intercambio(grupo),
         "participantes": participantes,
         "enlace": enlace,
         "invitacion": invitacion,
@@ -780,10 +970,11 @@ def admin_config(codigo):
         guardar_config(
             codigo,
             request.form.get("fecha"),
+            request.form.get("hora"),
             request.form.get("pmin"),
             request.form.get("pmax"),
         )
-        flash("Fecha y presupuesto guardados.")
+        flash("Fecha, hora y presupuesto guardados.")
     except ErrorGrupo as e:
         flash(f"{e}")
     return redirect(url_for("admin"))
@@ -798,6 +989,82 @@ def admin_sortear(codigo):
     except ErrorGrupo as e:
         flash(f"{e}")
     return redirect(url_for("admin"))
+
+
+# ======================
+#  ADMIN: MODO "EMPEZAR INTERCAMBIO" (pasar el teléfono de mano en mano)
+# ======================
+def _grupo_sorteado_o_none(codigo):
+    grupo = obtener_grupo(codigo)
+    if grupo is None or grupo.get("estado") != "sorteado":
+        return None
+    return grupo
+
+
+@app.route("/admin/grupos/<codigo>/intercambio")
+@requiere_admin
+def admin_intercambio(codigo):
+    grupo = _grupo_sorteado_o_none(codigo)
+    if grupo is None:
+        flash("Primero hay que hacer el sorteo.")
+        return redirect(url_for("admin"))
+    inter = _subdict(grupo, "intercambio")
+    orden = inter.get("orden")
+    if not isinstance(orden, list) or not orden:
+        return redirect(url_for("admin"))
+    paso = max(0, _entero(inter.get("paso"), 0))
+    total = len(orden)
+    asign = _subdict(grupo, "asignaciones")
+    datos = {"codigo": codigo, "grupo_nombre": grupo.get("nombre", ""),
+             "total": total, "paso": paso, "terminado": paso >= total}
+    if paso < total:
+        da = orden[paso]
+        datos.update(
+            numero=paso + 1,
+            da=nombre_de(grupo, da),
+            recibe=nombre_de(grupo, asign.get(da, "")),
+            ultimo=paso == total - 1,
+        )
+    return render_template("intercambio.html", **datos)
+
+
+@app.route("/admin/grupos/<codigo>/intercambio/empezar", methods=["POST"])
+@requiere_admin
+def admin_intercambio_empezar(codigo):
+    grupo = _grupo_sorteado_o_none(codigo)
+    if grupo is None:
+        flash("Primero hay que hacer el sorteo.")
+        return redirect(url_for("admin"))
+    inter = _subdict(grupo, "intercambio")
+    if not (isinstance(inter.get("orden"), list) and inter.get("orden")):
+        orden = _orden_intercambio(_subdict(grupo, "asignaciones"))
+        ref_grupo(codigo, "intercambio").set({"orden": orden, "paso": 0})
+    return redirect(url_for("admin_intercambio", codigo=codigo))
+
+
+@app.route("/admin/grupos/<codigo>/intercambio/siguiente", methods=["POST"])
+@requiere_admin
+def admin_intercambio_siguiente(codigo):
+    grupo = _grupo_sorteado_o_none(codigo)
+    if grupo is None:
+        return redirect(url_for("admin"))
+    inter = _subdict(grupo, "intercambio")
+    total = len(inter.get("orden") or [])
+    actual = _entero(inter.get("paso"), 0)
+    # Solo avanza si la pantalla estaba en el paso vigente (evita doble toque)
+    if total and _entero(request.form.get("paso"), -1) == actual and actual < total:
+        ref_grupo(codigo, "intercambio", "paso").set(actual + 1)
+    return redirect(url_for("admin_intercambio", codigo=codigo))
+
+
+@app.route("/admin/grupos/<codigo>/intercambio/reiniciar", methods=["POST"])
+@requiere_admin
+def admin_intercambio_reiniciar(codigo):
+    if obtener_grupo(codigo) is not None:
+        ref_grupo(codigo, "intercambio").delete()
+        flash("Intercambio reiniciado. Puedes volver a empezarlo.")
+    return redirect(url_for("admin"))
+
 
 
 @app.route("/admin/grupos/<codigo>/reabrir", methods=["POST"])
@@ -815,6 +1082,7 @@ def admin_eliminar_grupo(codigo):
     grupo = obtener_grupo(codigo)
     if grupo is not None:
         ref_grupo(codigo).delete()
+        ref_fotos(codigo).delete()
         flash(f"Grupo «{grupo.get('nombre', codigo)}» eliminado.")
     return redirect(url_for("admin"))
 
@@ -831,6 +1099,7 @@ def admin_eliminar_participante(codigo, clave):
     ref_grupo(codigo, "participantes", clave).delete()
     ref_grupo(codigo, "wishlists", clave).delete()
     ref_grupo(codigo, "notas", clave).delete()
+    guardar_fotos(codigo, clave, {})
     flash(f"Se quitó a {nombre_de(grupo, clave)} del grupo «{grupo.get('nombre', '')}».")
     return redirect(url_for("admin"))
 

@@ -129,6 +129,11 @@ _ICONOS = {
         <circle cx="32" cy="32" r="24" fill="{G}"/>
         <path d="M20 33 L28 41 L44 24" fill="none" stroke="{C}" stroke-width="6"/>
     """,
+    "camara": f"""
+        <path d="M10 22 H20 L24 15 H40 L44 22 H54 V50 H10 Z" fill="{Y}"/>
+        <circle cx="32" cy="35" r="10" fill="{C}"/>
+        <circle cx="32" cy="35" r="4.5" fill="{B}"/>
+    """,
     "reloj": f"""
         <circle cx="32" cy="32" r="23" fill="{C}"/>
         <path d="M32 17 V32 L42 38" fill="none" stroke-width="4"/>

@@ -95,4 +95,30 @@
     if (document.body.hasAttribute('data-confeti')) {
         setTimeout(window.lanzarConfeti, 350);
     }
+
+    // Cuenta regresiva con hora
+    var cuentas = document.querySelectorAll('.cuenta[data-objetivo]');
+    if (cuentas.length) {
+        var tic = function () {
+            var ahora = Date.now();
+            cuentas.forEach(function (el) {
+                var falta = Math.floor((Number(el.dataset.objetivo) - ahora) / 1000);
+                if (falta <= 0) {
+                    el.textContent = -falta > 6 * 3600 ? 'El intercambio ya pasó' : '¡Ya es hora!';
+                    return;
+                }
+                var d = Math.floor(falta / 86400);
+                var h = Math.floor((falta % 86400) / 3600);
+                var m = Math.floor((falta % 3600) / 60);
+                var s = falta % 60;
+                if (d) {
+                    el.textContent = 'Faltan ' + d + (d === 1 ? ' día ' : ' días ') + h + ' h ' + m + ' min ' + s + ' s';
+                } else {
+                    el.textContent = 'Faltan ' + h + ' h ' + m + ' min ' + s + ' s';
+                }
+            });
+        };
+        tic();
+        setInterval(tic, 1000);
+    }
 })();
